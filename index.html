@@ -491,6 +491,19 @@ body{
     setTimeout(() => runCountdown(n - 1), 700);
   }
 
+  function applyManualGrayscale(ctx, w, h) {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    for (let i = 0; i < data.length; i += 4) {
+      let gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      gray = (gray - 128) * 1.15 + 128; // contrast boost
+      gray = gray * 1.02; // slight brightness boost
+      gray = Math.max(0, Math.min(255, gray));
+      data[i] = data[i + 1] = data[i + 2] = gray;
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+
   function takePhoto() {
     const vw = video.videoWidth || 720;
     const vh = video.videoHeight || 900;
@@ -503,11 +516,14 @@ body{
       ctx.translate(vw, 0);
       ctx.scale(-1, 1);
     }
-    if (bw) {
-      ctx.filter = 'grayscale(1) contrast(1.15) brightness(1.02)';
-    }
     ctx.drawImage(video, 0, 0, vw, vh);
     ctx.restore();
+
+    // Manual pixel-level grayscale instead of ctx.filter — ctx.filter is unsupported
+    // on many mobile browsers, which was silently skipping the B&W effect.
+    if (bw) {
+      applyManualGrayscale(ctx, vw, vh);
+    }
 
     captured.src = workCanvas.toDataURL('image/png');
     show(captured);
@@ -534,19 +550,63 @@ body{
     downloadBtn.disabled = true;
     const originalLabel = downloadBtn.textContent;
     downloadBtn.textContent = 'Preparing…';
+
+    const resetBtn = () => {
+      downloadBtn.textContent = originalLabel;
+      downloadBtn.disabled = false;
+    };
+
     try {
       const node = $('newspaper');
       const canvas = await html2canvas(node, { backgroundColor: '#faf6ee', scale: 3, useCORS: true });
-      const link = document.createElement('a');
       const headlineVal = ($('cfgHeadline').value || 'photobooth').trim().toLowerCase().replace(/\s+/g, '-');
-      link.download = `${headlineVal}-front-page.png`;
-      link.href = canvas.toDataURL('image/png');
-      link.click();
+      const filename = `${headlineVal}-front-page.png`;
+
+      canvas.toBlob(async (blob) => {
+        if (!blob) {
+          hint.textContent = 'Could not generate the image. Try again, or take a screenshot instead.';
+          resetBtn();
+          return;
+        }
+
+        const file = new File([blob], filename, { type: 'image/png' });
+
+        // Mobile: prefer the native Share Sheet — it has a reliable "Save Image" / "Save to Photos" action.
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({ files: [file], title: filename });
+            resetBtn();
+            return;
+          } catch (shareErr) {
+            // user cancelled the share sheet, or it failed — fall through to other methods
+          }
+        }
+
+        const blobUrl = URL.createObjectURL(blob);
+
+        // Desktop browsers: standard download.
+        const link = document.createElement('a');
+        link.download = filename;
+        link.href = blobUrl;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+
+        // iOS Safari and some mobile browsers ignore the download attribute entirely,
+        // so also open the image directly — user can long-press it to save to camera roll.
+        const ua = navigator.userAgent || '';
+        const isIOS = /iP(hone|ad|od)/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        if (isIOS) {
+          window.open(blobUrl, '_blank');
+          hint.textContent = 'Photo opened in a new tab — press and hold the image, then choose "Save Image" to add it to your camera roll.';
+        }
+
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+        resetBtn();
+      }, 'image/png');
     } catch (err) {
       hint.textContent = 'Could not generate the image. Try again, or take a screenshot instead.';
-    } finally {
-      downloadBtn.textContent = originalLabel;
-      downloadBtn.disabled = false;
+      resetBtn();
     }
   });
 })();
